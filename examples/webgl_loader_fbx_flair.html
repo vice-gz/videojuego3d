@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>three.js webgl - FBX loader (mejorado)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="main.css" />
+  <style>
+    body { margin: 0; font-family: sans-serif; overflow: hidden; background: #000; }
+    #info {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      color: #fff;
+      z-index: 2;
+      background: rgba(0,0,0,0.35);
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    a { color: #68a0ff; text-decoration: none; }
+    #loadingBar {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      color: #fff;
+      font-size: 14px;
+      background: rgba(0,0,0,0.6);
+      padding: 12px 16px;
+      border-radius: 8px;
+      z-index: 3;
+    }
+  </style>
+</head>
+<body>
+  <div id="info">
+    <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> · FBXLoader · Mixamo
+  </div>
+  <div id="loadingBar">Cargando escena...</div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "../build/three.module.js",
+        "three/addons/": "./jsm/"
+      }
+    }
+  </script>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import Stats from 'three/addons/libs/stats.module.js';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+    import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+    import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+    import { AudioListener, Audio, AudioLoader } from 'three';
+
+    // --- Manager para seguimiento de carga
+    const manager = new THREE.LoadingManager();
+    const loadingEl = document.getElementById('loadingBar');
+    manager.onStart = (url, itemsLoaded, itemsTotal) => {
+      loadingEl.style.display = 'block';
+      loadingEl.textContent = `Cargando...`;
+    };
+    manager.onProgress = (url, itemsLoaded, itemsTotal) => {
+      loadingEl.textContent = `Cargando (${itemsLoaded} / ${itemsTotal})`;
+    };
+    manager.onLoad = () => {
+      loadingEl.style.display = 'none';
+    };
+    manager.onError = (url) => {
+      console.warn('Error cargando:', url);
+      loadingEl.textContent = 'Error cargando recursos. Revisa la consola.';
+    };
+
+    let camera, scene, renderer, stats, object, loader, guiMorphsFolder, textureLoader;
+    let mixer;
+    const clock = new THREE.Clock();
+
+    const params = { asset: 'Jump' };
+    const assets = ['Flair', 'morph_test', 'Defeated', 'Jump', 'Death'];
+
+    init();
+
+    function init() {
+      // contenedor
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+
+      // cámara
+      camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 2000);
+      camera.position.set(100, 180, 300);
+
+      // escena
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0xa0a0a0);
+      scene.fog = new THREE.Fog(0xa0a0a0, 200, 1000);
+
+      // luces
+      const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 1.2);
+      hemiLight.position.set(0, 200, 0);
+      scene.add(hemiLight);
+
+      const dirLight = new THREE.DirectionalLight(0xffffff, 1.6);
+      dirLight.position.set(0, 200, 100);
+      dirLight.castShadow = true;
+      dirLight.shadow.camera.top = 180;
+      dirLight.shadow.camera.bottom = -100;
+      dirLight.shadow.camera.left = -120;
+      dirLight.shadow.camera.right = 120;
+      dirLight.shadow.mapSize.width = 2048;
+      dirLight.shadow.mapSize.height = 2048;
+      scene.add(dirLight);
+
+      // renderer
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.setAnimationLoop(animate);
+      container.appendChild(renderer.domElement);
+
+      // controles
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.target.set(0, 100, 0);
+      controls.update();
+
+      window.addEventListener('resize', onWindowResize);
+
+      // stats
+      stats = new Stats();
+      container.appendChild(stats.dom);
+
+      // GUI
+      const gui = new GUI();
+      gui.add(params, 'asset', assets).onChange(function (value) {
+        loadAsset(value);
+      });
+      guiMorphsFolder = gui.addFolder('Morphs').hide();
+
+      // loaders
+      loader = new FBXLoader(manager);
+      textureLoader = new THREE.TextureLoader(manager);
+
+      // --- Suelo texturizado (sin GridHelper)
+      // Carga texturas (debes tener los archivos en models/textures/)
+      const floorColorMap = textureLoader.load('models/textures/floor_diffuse.jpg');
+      const floorNormalMap = textureLoader.load('models/textures/floor_normal.jpg');
+      const floorRoughnessMap = textureLoader.load('models/textures/floor_roughness.jpg');
+
+      floorColorMap.wrapS = floorColorMap.wrapT = THREE.RepeatWrapping;
+      floorNormalMap.wrapS = floorNormalMap.wrapT = THREE.RepeatWrapping;
+      floorRoughnessMap.wrapS = floorRoughnessMap.wrapT = THREE.RepeatWrapping;
+
+      floorColorMap.repeat.set(8, 8);
+      floorNormalMap.repeat.set(8, 8);
+      floorRoughnessMap.repeat.set(8, 8);
+
+      const floorMaterial = new THREE.MeshStandardMaterial({
+        map: floorColorMap,
+        normalMap: floorNormalMap,
+        roughnessMap: floorRoughnessMap,
+        metalness: 0.15,
+        roughness: 0.6,
+        envMapIntensity: 0.6
+      });
+
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), floorMaterial);
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+
+      // --- HDRI (IBL) y ambiente ---
+      const rgbeLoader = new RGBELoader(manager);
+      rgbeLoader.load('models/rgbe/cobblestone_street_night_4k.hdr', function (texture) {
+        texture.mapping = THREE.EquirectangularReflectionMapping;
+        scene.background = texture;
+        scene.environment = texture;
+
+        // Al tener environment listo, podemos mejorar envMap de suelo
+        floorMaterial.envMap = scene.environment;
+        floorMaterial.needsUpdate = true;
+      });
+
+      // --- Audio ---
+      const listener = new AudioListener();
+      camera.add(listener);
+
+      const sound = new Audio(listener);
+      const audioLoader = new AudioLoader(manager);
+      audioLoader.load('models/rgbe/SongEminem.mp3', function (buffer) {
+        console.log("Audio cargado exitosamente");
+        sound.setBuffer(buffer);
+        sound.setLoop(true);
+        sound.setVolume(0.5);
+        sound.play();
+      });
+
+      // Cargar primer asset
+      loadAsset(params.asset);
+    }
+
+    // ---------- FUNCION loadAsset (mejorada y segura) ----------
+    function loadAsset(asset) {
+      // eliminación del objeto anterior
+      loader.load('models/fbx/' + asset + '.fbx', function (group) {
+
+        // limpiar si ya hay un object anterior
+        if (object) {
+          object.traverse(function (child) {
+            if (child.material) {
+              const materials = Array.isArray(child.material) ? child.material : [child.material];
+              materials.forEach(material => {
+                if (material.map) material.map.dispose();
+                material.dispose();
+              });
+            }
+            if (child.geometry) child.geometry.dispose();
+          });
+          scene.remove(object);
+        }
+
+        object = group;
+
+        // configurar animación si existe
+        if (object.animations && object.animations.length) {
+          mixer = new THREE.AnimationMixer(object);
+          const action = mixer.clipAction(object.animations[0]);
+          action.play();
+        } else {
+          mixer = null;
+        }
+
+        // limpiar GUI morphs
+        guiMorphsFolder.children.forEach((child) => child.destroy());
+        guiMorphsFolder.hide();
+
+        // Cargar texturas base para personaje (opcional; si no existen, la code las ignorará)
+        const bodyColor = textureLoader.load('models/textures/character_diffuse.jpg', () => {}, undefined, () => {});
+        const bodyNormal = textureLoader.load('models/textures/character_normal.jpg', () => {}, undefined, () => {});
+
+        object.traverse(function (child) {
+          if (child.isMesh) {
+            // Asegurarse de que el mesh tenga UVs; si no, crear UVs "de emergencia"
+            if (!child.geometry.attributes.uv) {
+              console.warn(`⚠️ Generando UVs temporales para: ${child.name || child.uuid}`);
+              const pos = child.geometry.attributes.position;
+              const count = pos.count;
+              const uvArray = new Float32Array(count * 2);
+              for (let i = 0; i < count; i++) {
+                // Mapeo simple basado en posición (no perfecto, pero evita errores)
+                uvArray[i * 2] = (pos.getX(i) - child.geometry.boundingBox?.min.x || (pos.getX(i)+1)) * 0.5;
+                uvArray[i * 2 + 1] = (pos.getY(i) - child.geometry.boundingBox?.min.y || (pos.getY(i)+1)) * 0.5;
+              }
+              child.geometry.setAttribute('uv', new THREE.BufferAttribute(uvArray, 2));
+            }
+
+            // Si el mesh ya trae mapas (map), respetarlos y solo ajustar propiedades PBR
+            const hasMap = !!(child.material && child.material.map);
+
+            if (hasMap) {
+              // Ajustes suaves sobre el material existente
+              const mats = Array.isArray(child.material) ? child.material : [child.material];
+              mats.forEach((m) => {
+                // Solo tocar propiedades seguras
+                m.metalness = (typeof m.metalness === 'number') ? Math.max(m.metalness, 0.2) : 0.4;
+                m.roughness = (typeof m.roughness === 'number') ? Math.min(m.roughness, 0.6) : 0.4;
+                m.envMap = scene.environment || m.envMap || null;
+                m.envMapIntensity = 1.1;
+                m.transparent = true;
+                if (typeof m.opacity !== 'number') m.opacity = 0.98; // ligera opacidad si no estaba definida
+                m.needsUpdate = true;
+              });
+              // En caso de array, conservar child.material como estaba
+            } else {
+              // Si no trae textura, aplicamos una textura base/propiedades PBR para que se vea bien
+              child.material = new THREE.MeshStandardMaterial({
+                map: bodyColor || null,
+                normalMap: bodyNormal || null,
+                metalness: 0.6,
+                roughness: 0.35,
+                envMap: scene.environment || null,
+                envMapIntensity: 1.2,
+                transparent: true,
+                opacity: 0.95,
+                skinning: !!child.isSkinnedMesh
+              });
+            }
+
+            // Activar sombras con precaución
+            child.castShadow = true;
+            child.receiveShadow = true;
+
+            // Si tiene morph targets, mostrar controles
+            if (child.morphTargetDictionary) {
+              guiMorphsFolder.show();
+              const meshFolder = guiMorphsFolder.addFolder(child.name || child.uuid);
+              Object.keys(child.morphTargetDictionary).forEach((key) => {
+                meshFolder.add(child.morphTargetInfluences, child.morphTargetDictionary[key], 0, 1, 0.01);
+              });
+            }
+          }
+        });
+
+        // centrado y escalado (opcional)
+        object.position.y = 0;
+        scene.add(object);
+
+        console.log('✅ Modelo cargado con efectos: ', asset);
+      },
+      // progreso
+      function (xhr) {
+        if (xhr.lengthComputable) {
+          const pct = (xhr.loaded / xhr.total) * 100;
+          loadingEl.style.display = 'block';
+          loadingEl.textContent = `Cargando modelo ${Math.round(pct)}%`;
+        }
+      },
+      // error
+      function (err) {
+        console.error('Error cargando FBX:', err);
+        loadingEl.textContent = 'Error cargando el modelo. Mira la consola.';
+      });
+    }
+
+    // ---------- resize / animate ----------
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    function animate() {
+      const delta = clock.getDelta();
+      if (mixer) mixer.update(delta);
+      renderer.render(scene, camera);
+      stats.update();
+    }
+  </script>
+</body>
+</html>

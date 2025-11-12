@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Simulador 3D - Parkour Base</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body { margin: 0; overflow: hidden; background: #000; }
+    #loadingBar {
+      position: absolute;
+      left: 50%; top: 50%;
+      transform: translate(-50%, -50%);
+      color: #fff;
+      font-size: 14px;
+      background: rgba(0,0,0,0.6);
+      padding: 12px 16px;
+      border-radius: 8px;
+      z-index: 3;
+    }
+  </style>
+</head>
+<body>
+  	<div id="loadingBar">Cargando...</div>
+	<div id="positionInfo">X: 0 | Y: 0 | Z: 0</div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/build/three.module.js",
+      "three/addons/": "/examples/jsm/"
+    }
+  }
+  </script>
+
+  <script type="module" src="./main.js"></script>
+</body>
+<footer>
+  <p>Proyecto integrador</p>
+</footer>
+</html>
